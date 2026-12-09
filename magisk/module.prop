@@ -1,0 +1,6 @@
+id=recall
+name=Recall Call Recorder
+version=v1.0
+versionCode=1
+author=yzquierdo17
+description=Installs Recall as a privileged system app so it can record both sides of phone calls.
