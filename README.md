@@ -1,7 +1,23 @@
-# Recall — call recorder for rooted Android
+# Recall — call recorder for Android
 
-Records both sides of every phone call automatically. Works on rooted phones
-(Magisk) running Android 10 or newer: Pixel 11 Pro XL, Moto G Power, and others.
+Records both sides of every phone call automatically. Two ways to run it:
+
+- **Shizuku mode (no root):** install the APK and [Shizuku](https://shizuku.rikka.app/).
+  Recall's recorder runs under Shizuku as the shell user, which Android lets
+  capture call audio. Android 12 or newer.
+- **Root mode:** flash the Magisk module so Recall becomes a system app.
+
+## Shizuku mode setup (no root)
+
+1. Install Shizuku from the Play Store and start it with **Wireless debugging**
+   (Shizuku's app walks you through pairing).
+2. Download `Recall-apk` from the latest GitHub Actions run, unzip it and install `app-release.apk`.
+3. Open Recall and follow the steps on the card: **Allow Shizuku**, then **Grant permissions**.
+4. When the card says **Ready to record calls**, make a test call.
+
+Shizuku stops when the phone reboots (and sometimes when Wi-Fi changes), so
+open Shizuku and tap Start again after a reboot. Recall warns you with a
+notification if a call couldn't be recorded because Shizuku wasn't running.
 
 ## How it works
 
@@ -24,7 +40,7 @@ push and produces two downloads under the run's *Artifacts*:
 
 Or open the folder in Android Studio and build `app` normally.
 
-## Install
+## Root mode install
 
 1. Download `Recall-magisk.zip` to your phone (unzip the GitHub artifact wrapper first).
 2. Magisk → Modules → *Install from storage* → pick the zip.

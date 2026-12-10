@@ -12,6 +12,7 @@ import android.os.Looper
 import android.telecom.Call
 import android.telecom.InCallService
 import android.util.Log
+import java.io.RandomAccessFile
 
 /**
  * Telecom binds this service for every call (it's a non-UI InCallService, so your
@@ -20,7 +21,7 @@ import android.util.Log
  */
 class RecorderInCallService : InCallService() {
 
-    private class Session(val recorder: CallRecorder, val recording: Recording)
+    private class Session(val recorder: CallRecorder, val recording: Recording, val out: RandomAccessFile)
 
     private val main = Handler(Looper.getMainLooper())
     private val sessions = mutableMapOf<Call, Session>()
@@ -73,21 +74,32 @@ class RecorderInCallService : InCallService() {
 
         startForegroundNotice(base.title)
 
-        val recorder = CallRecorder(file) { durationMs, error ->
-            main.post { onRecorderFinished(base, durationMs, error) }
+        val out = RandomAccessFile(file, "rw")
+        val recorder = CallRecorder(out.fd, CallRecorder::direct)
+        val err = recorder.start()
+        if (err != null) {
+            out.close()
+            file.delete()
+            notifyError("$err Is Recall installed through the Magisk module?")
+            if (sessions.isEmpty()) stopForeground(STOP_FOREGROUND_REMOVE)
+            return
         }
-        sessions[call] = Session(recorder, base)
-        recorder.start()
+        sessions[call] = Session(recorder, base, out)
         Log.i(TAG, "Recording started: ${file.name}")
     }
 
     private fun stopFor(call: Call) {
         val session = sessions.remove(call) ?: return
-        // stop() joins the worker thread; do it off the main thread.
-        Thread { session.recorder.stop() }.start()
+        // stop() waits for the encoder to finish; do it off the main thread.
+        Thread {
+            val result = session.recorder.stop()
+            runCatching { session.out.close() }
+            main.post { onRecorderFinished(session.recording, result.durationMs, result.error) }
+        }.start()
     }
 
     private fun onRecorderFinished(base: Recording, durationMs: Long, error: String?) {
+        if (durationMs < 1_000) base.audio.delete()
         if (base.audio.exists()) {
             RecordingStore.writeMeta(base.copy(durationMs = durationMs))
             Log.i(TAG, "Saved ${base.audio.name} (${durationMs / 1000}s)")

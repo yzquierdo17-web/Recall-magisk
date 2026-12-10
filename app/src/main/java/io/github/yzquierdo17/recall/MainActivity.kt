@@ -36,20 +36,74 @@ class MainActivity : ComponentActivity() {
 
     private val askPerms = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { permsTick.intValue++ }
+    ) { refreshStatus() }
 
+    private val shizukuListener: () -> Unit = { runOnUiThread { refreshStatus() } }
+
+    /** Root mode records in-app; Shizuku mode watches call state and reads the call log. */
     private val runtimePerms: Array<String>
         get() = buildList {
-            add(Manifest.permission.RECORD_AUDIO)
+            if (Privileged.isPrivileged(this@MainActivity)) {
+                add(Manifest.permission.RECORD_AUDIO)
+            } else {
+                add(Manifest.permission.READ_PHONE_STATE)
+                add(Manifest.permission.READ_CALL_LOG)
+            }
             add(Manifest.permission.READ_CONTACTS)
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
         }.toTypedArray()
+
+    private fun refreshStatus() {
+        permsTick.intValue++
+        syncMonitor()
+    }
+
+    /** Runs the Shizuku-mode call watcher whenever it's set up and auto-record is on. */
+    private fun syncMonitor() {
+        if (Privileged.isPrivileged(this)) return
+        val ready = ShizukuBridge.state(this) == ShizukuBridge.State.READY &&
+            granted(Manifest.permission.READ_PHONE_STATE)
+        if (Prefs(this).autoRecord && ready) {
+            if (!CallMonitorService.running) CallMonitorService.start(this)
+        } else if (!Prefs(this).autoRecord && CallMonitorService.running) {
+            CallMonitorService.stop(this)
+        }
+    }
+
+    private fun grantAll() {
+        val missing = runtimePerms.filterNot(::granted)
+        // Shizuku can grant call-log access even when Android restricts it for sideloaded apps.
+        if (ShizukuBridge.state(this) == ShizukuBridge.State.READY) {
+            Thread {
+                ShizukuBridge.grantPermissions(this, missing)
+                runOnUiThread {
+                    val still = runtimePerms.filterNot(::granted)
+                    if (still.isNotEmpty()) askPerms.launch(still.toTypedArray()) else refreshStatus()
+                }
+            }.start()
+        } else {
+            askPerms.launch(missing.toTypedArray())
+        }
+    }
+
+    private fun openShizuku() {
+        val launch = packageManager.getLaunchIntentForPackage(ShizukuBridge.SHIZUKU_PACKAGE)
+        if (launch != null) {
+            startActivity(launch)
+        } else {
+            startActivity(
+                Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://shizuku.rikka.app/download/"))
+            )
+        }
+    }
 
     private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        ShizukuBridge.init(this)
+        ShizukuBridge.addListener(shizukuListener)
         setContent {
             val dark = isSystemInDarkTheme()
             val ctx = LocalContext.current
@@ -65,8 +119,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        ShizukuBridge.bind()
         refreshTick.intValue++
-        permsTick.intValue++
+        refreshStatus()
+    }
+
+    override fun onDestroy() {
+        ShizukuBridge.removeListener(shizukuListener)
+        super.onDestroy()
     }
 
     override fun onStop() {
@@ -124,7 +184,8 @@ class MainActivity : ComponentActivity() {
         }
 
         val pTick = permsTick.intValue
-        val privileged = remember(pTick) { granted(Manifest.permission.CAPTURE_AUDIO_OUTPUT) }
+        val privileged = remember(pTick) { Privileged.isPrivileged(this) }
+        val shizuku = remember(pTick) { ShizukuBridge.state(this) }
         val missing = remember(pTick) { runtimePerms.filterNot(::granted) }
 
         Scaffold(
@@ -135,7 +196,7 @@ class MainActivity : ComponentActivity() {
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                item { StatusCard(privileged, missing.isEmpty()) { askPerms.launch(runtimePerms) } }
+                item { StatusCard(privileged, shizuku, missing.isEmpty()) }
 
                 item {
                     Card {
@@ -144,6 +205,7 @@ class MainActivity : ComponentActivity() {
                                 Text("Record calls automatically", Modifier.weight(1f))
                                 Switch(checked = autoRecord, onCheckedChange = {
                                     autoRecord = it; prefs.autoRecord = it
+                                    syncMonitor()
                                 })
                             }
                             Spacer(Modifier.height(8.dp))
@@ -214,25 +276,49 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun StatusCard(privileged: Boolean, permsOk: Boolean, onGrant: () -> Unit) {
-        val ok = privileged && permsOk
+    private fun StatusCard(privileged: Boolean, shizuku: ShizukuBridge.State, permsOk: Boolean) {
+        val engineOk = privileged || shizuku == ShizukuBridge.State.READY
+        val ok = engineOk && permsOk
         Card(
             colors = CardDefaults.cardColors(
                 containerColor = if (ok) MaterialTheme.colorScheme.primaryContainer
                 else MaterialTheme.colorScheme.errorContainer
             )
         ) {
-            Column(Modifier.padding(16.dp).fillMaxWidth()) {
+            Column(Modifier.padding(16.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     if (ok) "Ready to record calls" else "Setup needed",
                     style = MaterialTheme.typography.titleMedium,
                 )
-                Spacer(Modifier.height(4.dp))
-                if (!privileged) Text("Not installed as a system app. Flash the Recall Magisk module and reboot.")
-                if (!permsOk) {
-                    Text("Recall needs microphone, contacts and notification access.")
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = onGrant) { Text("Grant permissions") }
+                Text(
+                    if (privileged) "Mode: root (system app)" else "Mode: Shizuku (no root)",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (!privileged) when (shizuku) {
+                    ShizukuBridge.State.NOT_INSTALLED -> {
+                        Text("Step 1: Install Shizuku, then start it with Wireless debugging.")
+                        Button(onClick = ::openShizuku) { Text("Get Shizuku") }
+                    }
+                    ShizukuBridge.State.NOT_RUNNING -> {
+                        Text("Step 1: Shizuku isn't running. Open it and tap Start.")
+                        Button(onClick = ::openShizuku) { Text("Open Shizuku") }
+                    }
+                    ShizukuBridge.State.NEEDS_PERMISSION -> {
+                        Text("Step 2: Let Recall use Shizuku.")
+                        Button(onClick = { ShizukuBridge.requestPermission() }) { Text("Allow Shizuku") }
+                    }
+                    ShizukuBridge.State.CONNECTING -> Text("Connecting to Shizuku…")
+                    ShizukuBridge.State.READY -> Unit
+                }
+                if (engineOk && !permsOk) {
+                    Text("Step 3: Recall needs phone, call log, contacts and notification access.")
+                    Button(onClick = ::grantAll) { Text("Grant permissions") }
+                }
+                if (ok && !privileged) {
+                    Text(
+                        "After a reboot, start Shizuku again so calls keep recording.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
         }
