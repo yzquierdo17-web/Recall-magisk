@@ -8,7 +8,10 @@ import android.content.Intent
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-        if (Prefs(context).autoRecord && !Privileged.isPrivileged(context)) {
+        if (!Privileged.isPrivileged(context) &&
+            context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
             runCatching { CallMonitorService.start(context) }
         }
     }

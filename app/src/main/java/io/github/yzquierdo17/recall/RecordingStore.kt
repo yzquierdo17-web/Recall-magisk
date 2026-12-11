@@ -14,8 +14,12 @@ data class Recording(
     val incoming: Boolean,
     val startedAt: Long,
     val durationMs: Long,
+    val starred: Boolean = false,
+    val note: String = "",
 ) {
     val title: String get() = name ?: number.ifBlank { "Unknown number" }
+    val transcriptFile: File get() = File(audio.parentFile, audio.nameWithoutExtension + ".txt")
+    fun transcript(): String? = transcriptFile.takeIf { it.exists() }?.readText()
 }
 
 /** Recordings live in the app's own storage: Android/data/<package>/files/recordings. */
@@ -38,6 +42,8 @@ object RecordingStore {
             .put("incoming", rec.incoming)
             .put("startedAt", rec.startedAt)
             .put("durationMs", rec.durationMs)
+            .put("starred", rec.starred)
+            .put("note", rec.note)
         metaFile(rec.audio).writeText(json.toString())
     }
 
@@ -55,6 +61,8 @@ object RecordingStore {
                         incoming = j.optBoolean("incoming"),
                         startedAt = j.optLong("startedAt", audio.lastModified()),
                         durationMs = j.optLong("durationMs"),
+                        starred = j.optBoolean("starred"),
+                        note = j.optString("note"),
                     )
                 }.getOrNull()
             }
@@ -63,6 +71,7 @@ object RecordingStore {
     fun delete(rec: Recording) {
         rec.audio.delete()
         metaFile(rec.audio).delete()
+        rec.transcriptFile.delete()
     }
 
     private fun metaFile(audio: File) = File(audio.parentFile, audio.nameWithoutExtension + ".json")

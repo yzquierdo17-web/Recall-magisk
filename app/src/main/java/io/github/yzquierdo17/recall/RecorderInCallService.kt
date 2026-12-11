@@ -60,11 +60,7 @@ class RecorderInCallService : InCallService() {
 
         val number = call.details.handle?.schemeSpecificPart.orEmpty()
         val name = Contacts.nameFor(this, number)
-        val allowed = when (prefs.mode) {
-            RecordMode.ALL -> true
-            RecordMode.UNKNOWN_ONLY -> name == null
-            RecordMode.CONTACTS_ONLY -> name != null
-        }
+        val allowed = prefs.shouldRecord(number, name)
         if (!allowed) return
 
         val incoming = call.details.callDirection == Call.Details.DIRECTION_INCOMING
